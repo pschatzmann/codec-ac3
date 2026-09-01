@@ -92,18 +92,19 @@ class AC3DecoderT {
                                 int sampleRate, void* ref);
 
   /// Per-frame decode scratch space (~11KB for the default T=int16_t;
-  /// scales with sizeof(T)): per-channel PCM, downmix scratch, and the
-  /// interleaved output buffer. This keeps that memory off the stack -
-  /// decodeFrame() never needs it as local stack arrays. Unless you call
-  /// setScratchBuffer() with your own buffer, AC3DecoderT heap-allocates
-  /// one of these in begin() and frees it in end(), so an idle/not-yet-
-  /// begun decoder doesn't carry it permanently. Call setScratchBuffer()
-  /// if you'd rather supply your own (e.g. to avoid heap use entirely,
-  /// to place it in a specific memory region, or to share one buffer
-  /// between instances that are never decoding concurrently).
+  /// scales with sizeof(T)): per-channel PCM and the interleaved output
+  /// buffer (downmixing, when requested, happens in place within
+  /// 'storage' - see ac3::AC3Decoder::setOutputChannels()). This keeps
+  /// that memory off the stack - decodeFrame() never needs it as local
+  /// stack arrays. Unless you call setScratchBuffer() with your own
+  /// buffer, AC3DecoderT heap-allocates one of these in begin() and
+  /// frees it in end(), so an idle/not-yet-begun decoder doesn't carry
+  /// it permanently. Call setScratchBuffer() if you'd rather supply your
+  /// own (e.g. to avoid heap use entirely, to place it in a specific
+  /// memory region, or to share one buffer between instances that are
+  /// never decoding concurrently).
   struct Scratch {
     ac3::sample_t storage[ac3::kAc3MaxChannels][ac3::kAc3BlockSamples];
-    ac3::sample_t mixStorage[2][ac3::kAc3BlockSamples];
     T interleaved[ac3::kAc3BlockSamples * ac3::kAc3MaxChannels];
   };
 
@@ -166,7 +167,15 @@ class AC3DecoderT {
   /// standard downmix equations); it is simply dropped when downmixing.
   /// Requesting more channels than the source has is a no-op (you still
   /// get the source's discrete channel count).
-  void setOutputChannels(int n) { outputChannels_ = n; }
+  ///
+  /// The downmix itself is done by the underlying ac3::AC3Decoder,
+  /// before the IMDCT where possible (mixing spectra is far cheaper
+  /// than running a full IMDCT per discrete channel and mixing PCM
+  /// afterwards) - see ac3::AC3Decoder::setOutputChannels() for why.
+  void setOutputChannels(int n) {
+    outputChannels_ = n;
+    decoder_.setOutputChannels(n);
+  }
 
   /// The channel count that write()'s callback will actually deliver,
   /// given the current stream and setOutputChannels() request.
@@ -267,33 +276,21 @@ class AC3DecoderT {
     ac3::sample_t* chanBufs[ac3::kAc3MaxChannels];
     for (int c = 0; c < srcCh; c++) chanBufs[c] = scratch_->storage[c];
 
+    // decoder_.decodeBlock() already applies the setOutputChannels()
+    // downmix itself (see ac3::AC3Decoder::decodeBlock()'s doc comment),
+    // filling exactly effectiveChannels() of chanBufs - nothing left to
+    // mix here.
     int outCh = effectiveChannels();
-    bool downmix = outCh < srcCh && (outCh == 1 || outCh == 2);
-    ac3::sample_t* mixBufs[2] = {scratch_->mixStorage[0],
-                                  scratch_->mixStorage[1]};
-    const ac3::AC3FrameHeader& hdr = decoder_.header();
-
     T* interleaved = scratch_->interleaved;
     int sampleRate = decoder_.sampleRate();
 
     for (int b = 0; b < ac3::kAc3BlocksPerFrame; b++) {
       if (!decoder_.decodeBlock(chanBufs)) break;
 
-      ac3::sample_t* const* outBufs = chanBufs;
-      if (downmix) {
-        if (ac3::AC3Downmix::mix(chanBufs, hdr.acmod, hdr.clev, hdr.slev,
-                                  outCh, mixBufs)) {
-          outBufs = mixBufs;
-        } else {
-          outCh = srcCh;
-          outBufs = chanBufs;
-        }
-      }
-
       for (int s = 0; s < ac3::kAc3BlockSamples; s++)
         for (int c = 0; c < outCh; c++)
           interleaved[s * outCh + c] =
-              ac3::AC3SampleConvert<T>::from(outBufs[c][s]);
+              ac3::AC3SampleConvert<T>::from(chanBufs[c][s]);
       if (callback_)
         callback_(interleaved, ac3::kAc3BlockSamples, outCh, sampleRate,
                    callbackRef_);

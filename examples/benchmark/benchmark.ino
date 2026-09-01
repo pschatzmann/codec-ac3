@@ -23,6 +23,14 @@
 // on a slow one (each repeat is ~0.64s of audio to decode).
 #define BENCHMARK_REPEATS 40
 
+// 0 = full discrete output (the source's own channel count).
+// 1 = downmix to mono. 2 = downmix to stereo.
+// Downmixing is done pre-IMDCT (see README's "Downmixing" section), so
+// it cuts real decode work, not just a post-processing step - set this
+// to 1 or 2 to measure how much that alone helps a slow (e.g. FPU-less)
+// board close the real-time gap seen with discrete 5.1 output.
+#define BENCHMARK_OUTPUT_CHANNELS 0
+
 AC3Decoder decoder;
 
 static unsigned long blocksDecoded = 0;
@@ -51,6 +59,9 @@ void setup() {
   Serial.println(F(" repeats"));
 
   decoder.setPCMCallback(onPcm);
+#if BENCHMARK_OUTPUT_CHANNELS != 0
+  decoder.setOutputChannels(BENCHMARK_OUTPUT_CHANNELS);
+#endif
   if (!decoder.begin()) {
     Serial.println(F("decoder.begin() failed (out of memory?) - aborting"));
     while (true) delay(1000);
@@ -73,7 +84,11 @@ void setup() {
   Serial.print(sampleRate);
   Serial.print(F(" Hz, "));
   Serial.print(channels);
-  Serial.println(F(" channel(s)"));
+#if BENCHMARK_OUTPUT_CHANNELS != 0
+  Serial.println(F(" channel(s) (downmixed)"));
+#else
+  Serial.println(F(" channel(s) (discrete)"));
+#endif
   Serial.println(F("Running..."));
 
   unsigned long startUs = micros();

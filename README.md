@@ -99,6 +99,18 @@ The same mixing logic is available standalone as `ac3::AC3Downmix::mix()`
 (see [src/decoder/AC3Downmix.h](src/decoder/AC3Downmix.h)) if you're
 using the lower-level `ac3::AC3Decoder` API directly.
 
+Requesting a downmix doesn't just save a mixing step afterward - it saves
+real decode work. Since the IMDCT (the dominant cost of decoding, see
+"Decoding Speed" below) is linear, mixing the spectral coefficients of
+up to 5 full-bandwidth channels down to 1-2 *before* the IMDCT and
+running only that many transforms gives the identical result to running
+one IMDCT per discrete channel and mixing the PCM afterward, for a
+fraction of the work: on desktop, decoding this library's 96-second 5.1
+test clip in full discrete (6 channels) took 0.474s; requesting stereo
+took 0.320s (-32%) and mono 0.282s (-40%). This is exactly the lever
+that makes downmixed real-time playback reachable on RP2040 where full
+discrete 5.1 isn't (see below).
+
 ### Lower-level API
 
 `AC3Decoder` is a thin convenience wrapper (byte-stream buffering + int16
@@ -147,32 +159,29 @@ decoder.begin();  // no heap allocation, since a scratch buffer is already set
 
 ## Decoding Speed
 
-Measured with [examples/benchmark](examples/benchmark), which decodes a
-~0.64s excerpt of real 5.1 AC-3 content repeatedly and reports the
-**real-time factor** (decode wall time / audio duration decoded) - below
-1.0 means the platform decodes faster than real time, with the
-multiplier showing the margin. Flash that sketch to a board to add a row
-here.
+Real-time factor = decode wall time / audio duration (below 1.0 = faster
+than real time), measured with [examples/benchmark](examples/benchmark)
+on real 5.1 AC-3 content.
 
-| Platform | Clock | Real-time factor | Margin |
-|---|---|---|---|
-| Desktop (Intel Core i7-4650U, x86_64, native build, `-O2`, single core) | 1.7-3.3 GHz | ~0.012x | ~85x faster than real time |
-| ESP32 (Arduino core, default clock) | 240 MHz | 0.272x | 3.7x faster than real time |
-| ESP32-S3 (Arduino core, default clock) | 240 MHz | 0.224x | 4.5x faster than real time |
-| RP2040 (Arduino-Pico core, default clock) | 133 MHz | 3.291x | **3.3x too slow** |
+| Platform | Clock | Output | Real-time factor | Margin |
+|---|---|---|---|---|
+| Desktop (x86_64, native build, `-O2`) | 1.7-3.3 GHz | 5.1 discrete | ~0.012x | ~85x faster than real time |
+| ESP32 (Arduino core) | 240 MHz | 5.1 discrete | 0.272x | 3.7x faster than real time |
+| ESP32-S3 (Arduino core) | 240 MHz | 5.1 discrete | 0.224x | 4.5x faster than real time |
+| ESP32-P4 (Arduino core) | 360 MHz | 5.1 discrete | 0.129x | 7.8x faster than real time |
+| Pico 2 / RP2350 (Arduino-Pico core, default clock) | 150 MHz | 5.1 discrete | 0.302x | 3.3x faster than real time |
+| RP2040 (Arduino-Pico core, default clock) | 133 MHz | 5.1 discrete | 3.230x | 3.2x too slow |
+| RP2040 (`menu.freq=200`)* | 200 MHz | 5.1 discrete | 1.938x | 1.9x too slow |
+| RP2040 (`menu.freq=200`)* | 200 MHz | stereo (downmix) | 1.061x | 1.1x too slow |
+| RP2040 (`menu.freq=276`)* | 276 MHz | stereo (downmix) | 0.768x | 1.3x faster than real time |
 
-RP2040 currently fails real-time decoding: it has no hardware FPU, so
-every `float` operation in this `float`-only decoder runs through
-software floating point, which dominates the cost here. Closing that gap
-would mean a fixed-point (integer) rework of the decode path - out of
-scope for now, but a real option if RP2040 support becomes a priority.
-
-The desktop figure is a median over many repeated trials (native CMake
-build - see [Running the tests](#running-the-tests) - not the Arduino
-sketch) to smooth out scheduling noise from running in a shared/
-virtualized environment; treat it as indicative rather than a precise
-benchmark-grade number. Microcontroller rows will come from actually
-running examples/benchmark on that hardware.
+RP2040 has no hardware FPU: (*) with fixed point optimizations:  FPU-less targets ([AC3Fpu.h](src/decoder/AC3Fpu.h)) get a fixed-point IMDCT instead of `float` (unaffected elsewhere), plus
+`setOutputChannels()` downmixing *before* the IMDCT instead of after -
+both real decode-time savings, not just measurement tricks, which is
+what gets RP2040 to real time for stereo/mono output. Full discrete 5.1
+stays out of reach on RP2040 for now. Pico 2's RP2350 has a hardware
+FPU (Cortex-M33), so it takes the plain-`float` path and reaches real
+time even at full discrete 5.1, at stock clock.
 
 ## Project layout
 
@@ -189,6 +198,7 @@ src/
     AC3Imdct.h           - inverse-MDCT synthesis filterbank
     AC3Tables.h          - standard-mandated constant tables
     AC3Config.h          - shared types/constants
+    AC3Fpu.h             - compile-time hardware-FPU detection
 examples/
   simple-decode/      - minimal sketch
   benchmark/          - measures decode speed vs. real time on a board
