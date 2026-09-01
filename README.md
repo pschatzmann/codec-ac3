@@ -183,36 +183,6 @@ stays out of reach on RP2040 for now. Pico 2's RP2350 has a hardware
 FPU (Cortex-M33), so it takes the plain-`float` path and reaches real
 time even at full discrete 5.1, at stock clock.
 
-## Project layout
-
-```
-src/
-  AC3.h              - convenience header including everything below
-  AC3Decoder.h        - Arduino-facing facade (byte-stream in, int16 PCM out)
-  decoder/            - core decode engine (namespace ac3)
-    AC3Decoder.h       - frame/block decoder
-    AC3Downmix.h        - mono/stereo downmix
-    AC3BitAllocation.h  - psychoacoustic bit-allocation model
-    AC3BitReader.h      - bitstream reader
-    AC3FrameHeader.h    - sync-frame header parsing
-    AC3Imdct.h           - inverse-MDCT synthesis filterbank
-    AC3Tables.h          - standard-mandated constant tables
-    AC3Config.h          - shared types/constants
-    AC3Fpu.h             - compile-time hardware-FPU detection
-examples/
-  simple-decode/      - minimal sketch
-  benchmark/          - measures decode speed vs. real time on a board
-samples/
-  sample-1.ac3         - real-world 5.1 test stream, used by the test suite
-tests/
-  unit/                - fast, self-contained checks
-  decode-sample/       - decodes samples/sample-1.ac3 and, when ffmpeg is
-                         on PATH, cross-checks the output against it
-```
-
-`decoder/` is a separate subdirectory (rather than folding everything
-into `src/`) to leave room for a future AC-3 encoder alongside it.
-
 ## Running the tests
 
 The tests build as a native (non-Arduino) CMake project:
